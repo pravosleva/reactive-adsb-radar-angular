@@ -14,7 +14,6 @@
     "@angular/compiler": "^20.0.0",
     "@angular/core": "^20.0.0",
     "@angular/platform-browser": "^20.0.0",
-    "@pravosleva/reactive-engine": "file:../reactive-engine",
     "leaflet": "^1.9.4",
     "rxjs": "^7.8.2"
   },

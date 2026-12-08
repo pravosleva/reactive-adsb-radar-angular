@@ -1,5 +1,5 @@
+import { computed, effect, Injectable, signal } from '@angular/core'
 import L from 'leaflet'
-import { BaseREServiceEnhanced, withLongPolling, type Resource } from '@pravosleva/reactive-engine'
 import type { PlaneDto } from './types'
 
 const SEED_PLANES: PlaneDto[] = [
@@ -15,40 +15,40 @@ const SEED_PLANES: PlaneDto[] = [
   { hex: 'a11092', callsign: 'SWA4433', lat: 39.827545, lng: -73.651269, alt: 24000, gs: 410, track: 15 },
 ]
 
-export class FlightRadarService extends BaseREServiceEnhanced {
-  public pollTick = this.engine.signal<number>(0)
-  public isPaused = this.engine.signal<boolean>(false)
-  public isHudCollapsed = this.engine.signal<boolean>(false)
-  public isSidebarCollapsed = this.engine.signal<boolean>(false)
-  public showOnlyPinned = this.engine.signal<boolean>(false)
+@Injectable({ providedIn: 'root' })
+export class FlightRadarService {
+  public readonly pollTick = signal<number>(0)
+  public readonly isPaused = signal<boolean>(false)
+  public readonly isHudCollapsed = signal<boolean>(false)
+  public readonly isSidebarCollapsed = signal<boolean>(false)
+  public readonly showOnlyPinned = signal<boolean>(false)
 
-  public modeLabel = this.engine.signal<string>('CONNECTING...')
-  public backoffMs = this.engine.signal<number>(0)
-  public centerLat = this.engine.signal<number>(40.6413)
-  public centerLng = this.engine.signal<number>(-73.7781)
+  public readonly modeLabel = signal<string>('CONNECTING...')
+  public readonly backoffMs = signal<number>(0)
+  public readonly centerLat = signal<number>(40.6413)
+  public readonly centerLng = signal<number>(-73.7781)
 
-  public selectedHex = this.engine.signal<string | null>(null)
-  public searchQuery = this.engine.signal<string>('')
-  public pinnedHexes = this.engine.signal<Set<string>>(new Set())
-  public planes = this.engine.signal<PlaneDto[]>(SEED_PLANES)
-  public routeInfo = this.engine.signal<string | null>(null)
+  public readonly selectedHex = signal<string | null>(null)
+  public readonly searchQuery = signal<string>('')
+  public readonly pinnedHexes = signal<Set<string>>(new Set())
+  public readonly planes = signal<PlaneDto[]>(SEED_PLANES)
+  public readonly routeInfo = signal<string | null>(null)
 
   private map: L.Map | null = null
   private markers = new Map<string, L.Marker>()
-  private abortController = new AbortController()
-  private radarResource: Resource<PlaneDto[]> | null = null
+  private errorDelay = 2500
 
-  public selectedPlane = this.engine.computed<PlaneDto | null>(() => {
-    const hex = this.selectedHex.value
+  public readonly selectedPlane = computed<PlaneDto | null>(() => {
+    const hex = this.selectedHex()
     if (!hex) return null
-    return this.planes.value.find((p) => p.hex === hex) ?? null
+    return this.planes().find((p) => p.hex === hex) ?? null
   })
 
-  public filteredPlanes = this.engine.computed<PlaneDto[]>(() => {
-    const q = this.searchQuery.value.trim().toUpperCase()
-    const onlyPinned = this.showOnlyPinned.value
-    const pinned = this.pinnedHexes.value
-    let list = this.planes.value
+  public readonly filteredPlanes = computed<PlaneDto[]>(() => {
+    const q = this.searchQuery().trim().toUpperCase()
+    const onlyPinned = this.showOnlyPinned()
+    const pinned = this.pinnedHexes()
+    let list = this.planes()
 
     if (onlyPinned) {
       list = list.filter((p) => pinned.has(p.hex))
@@ -61,99 +61,93 @@ export class FlightRadarService extends BaseREServiceEnhanced {
     return list
   })
 
-  public onInit(): void {
-    this.initMap()
+  constructor() {
+    queueMicrotask(() => this.initMap())
 
-    const pollingFetcher = withLongPolling<
-      { tick: number; lat: number; lng: number },
-      PlaneDto[]
-    >(
-      async (params, signal) => {
-        if (this.isPaused.value) {
-          return this.planes.value
-        }
+    // Нативный effect Angular для поллинга с onCleanup
+    effect((onCleanup) => {
+      const tick = this.pollTick()
+      const lat = this.centerLat()
+      const lng = this.centerLng()
+      const paused = this.isPaused()
+      void tick
 
-        const lat = params?.lat ?? this.centerLat.value
-        const lng = params?.lng ?? this.centerLng.value
-        const zoom = this.map ? this.map.getZoom() : 9
-        const radiusNm = zoom <= 6 ? 250 : zoom <= 8 ? 150 : 80
+      if (paused) return
 
-        const host = 'api.' + 'adsb.lol'
-        const res = await fetch(`https://${host}/v2/point/${lat}/${lng}/${radiusNm}`, { signal })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const json = await res.json()
+      const controller = new AbortController()
+      let timerId: number | undefined
 
-        const pinned = this.pinnedHexes.value
-        const selected = this.selectedHex.value
-
-        const parsed: PlaneDto[] = (json.ac || [])
-          .filter((a: Record<string, unknown>) => typeof a.lat === 'number' && typeof a.lon === 'number')
-          .map((a: Record<string, unknown>) => ({
-            hex: String(a.hex ?? ''),
-            callsign: String(a.flight || a.hex || 'UNKNOWN').trim(),
-            lat: Number(a.lat),
-            lng: Number(a.lon),
-            alt: typeof a.alt_baro === 'number' ? a.alt_baro : String(a.alt_baro ?? 'GND'),
-            gs: Math.round(Number(a.gs ?? 0)),
-            track: Math.round(Number(a.track ?? 0)),
-          }))
-          .sort((a: PlaneDto, b: PlaneDto) => {
-            const aPrio = pinned.has(a.hex) || a.hex === selected ? 0 : 1
-            const bPrio = pinned.has(b.hex) || b.hex === selected ? 0 : 1
-            return aPrio - bPrio
+      const runFetch = async () => {
+        try {
+          const zoom = this.map ? this.map.getZoom() : 9
+          const radiusNm = zoom <= 6 ? 250 : zoom <= 8 ? 150 : 80
+          const host = 'api.' + 'adsb.lol'
+          const res = await fetch(`https://${host}/v2/point/${lat}/${lng}/${radiusNm}`, {
+            signal: controller.signal,
           })
-          .slice(0, 1500)
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const json = await res.json()
 
-        this.modeLabel.value = 'LIVE ADS-B (adsb.lol)'
-        this.backoffMs.value = 0
-        return parsed.length > 0 ? parsed : this.planes.value
-      },
-      {
-        delay: 4000,
-        errorInitialDelay: 2500,
-        errorMaxDelay: 12000,
-        externalSignal: this.abortController.signal,
-        onNextTick: () => {
-          if (!this.isPaused.value) {
-            this.pollTick.value += 1
+          const pinned = this.pinnedHexes()
+          const selected = this.selectedHex()
+
+          const parsed: PlaneDto[] = (json.ac || [])
+            .filter(
+              (a: Record<string, unknown>) => typeof a.lat === 'number' && typeof a.lon === 'number'
+            )
+            .map((a: Record<string, unknown>) => ({
+              hex: String(a.hex ?? ''),
+              callsign: String(a.flight || a.hex || 'UNKNOWN').trim(),
+              lat: Number(a.lat),
+              lng: Number(a.lon),
+              alt: typeof a.alt_baro === 'number' ? a.alt_baro : String(a.alt_baro ?? 'GND'),
+              gs: Math.round(Number(a.gs ?? 0)),
+              track: Math.round(Number(a.track ?? 0)),
+            }))
+            .sort((a: PlaneDto, b: PlaneDto) => {
+              const aPrio = pinned.has(a.hex) || a.hex === selected ? 0 : 1
+              const bPrio = pinned.has(b.hex) || b.hex === selected ? 0 : 1
+              return aPrio - bPrio
+            })
+            .slice(0, 1500)
+
+          this.errorDelay = 2500
+          this.modeLabel.set('LIVE ADS-B (adsb.lol)')
+          this.backoffMs.set(0)
+          if (parsed.length > 0) {
+            this.planes.set(parsed)
+            this.syncMarkers(parsed)
           }
-        },
-        onError: (delayMs, increaseDelay) => {
-          this.modeLabel.value = `BACKOFF (${delayMs}ms)`
-          this.backoffMs.value = delayMs
-          increaseDelay()
-        },
-      }
-    )
 
-    const pollingSource = this.engine.computed(
-      () => ({
-        tick: this.pollTick.value,
-        lat: this.centerLat.value,
-        lng: this.centerLng.value,
-      }),
-      {
-        name: 'adsb:pollingSource',
-        equals: (prev, next) =>
-          prev.tick === next.tick &&
-          Math.abs(prev.lat - next.lat) < 0.05 &&
-          Math.abs(prev.lng - next.lng) < 0.05,
+          timerId = window.setTimeout(() => {
+            if (!this.isPaused()) {
+              this.pollTick.update((t) => t + 1)
+            }
+          }, 4000)
+        } catch (err) {
+          if ((err as Error).name === 'AbortError') return
+          const delay = this.errorDelay
+          this.modeLabel.set(`BACKOFF (${delay}ms)`)
+          this.backoffMs.set(delay)
+          this.errorDelay = Math.min(delay * 2, 12000)
+          timerId = window.setTimeout(() => {
+            if (!this.isPaused()) {
+              this.pollTick.update((t) => t + 1)
+            }
+          }, delay)
+        }
       }
-    )
 
-    this.radarResource = this.engine.resource(pollingFetcher, pollingSource, 'adsb:radarResource')
-
-    this.engine.effect(() => {
-      const fresh = this.radarResource?.data
-      if (Array.isArray(fresh) && fresh.length > 0) {
-        this.planes.value = fresh
-        this.syncMarkers(fresh)
-      }
+      runFetch()
+      onCleanup(() => {
+        controller.abort()
+        if (timerId !== undefined) clearTimeout(timerId)
+      })
     })
 
-    // Автоскролл выбранного рейса в середину правой панели
-    this.engine.effect(() => {
-      const hex = this.selectedHex.value
+    // Автоскролл выбранного рейса
+    effect(() => {
+      const hex = this.selectedHex()
       if (!hex) return
       queueMicrotask(() => {
         const rowEl = document.querySelector(`.plane-list li[data-hex="${hex}"]`)
@@ -175,13 +169,18 @@ export class FlightRadarService extends BaseREServiceEnhanced {
     this.map.on('moveend', () => {
       if (!this.map) return
       const c = this.map.getCenter()
-      this.engine.batch(() => {
-        this.centerLat.value = Number(c.lat.toFixed(4))
-        this.centerLng.value = Number(c.lng.toFixed(4))
-      })
+      const nextLat = Number(c.lat.toFixed(4))
+      const nextLng = Number(c.lng.toFixed(4))
+      if (
+        Math.abs(this.centerLat() - nextLat) >= 0.05 ||
+        Math.abs(this.centerLng() - nextLng) >= 0.05
+      ) {
+        this.centerLat.set(nextLat)
+        this.centerLng.set(nextLng)
+      }
     })
 
-    this.syncMarkers(this.planes.value)
+    this.syncMarkers(this.planes())
   }
 
   private syncMarkers(list: PlaneDto[]): void {
@@ -195,8 +194,8 @@ export class FlightRadarService extends BaseREServiceEnhanced {
       }
     }
 
-    const selected = this.selectedHex.value
-    const pinnedSet = this.pinnedHexes.value
+    const selected = this.selectedHex()
+    const pinnedSet = this.pinnedHexes()
 
     for (const plane of list) {
       const isSelected = plane.hex === selected
@@ -224,9 +223,9 @@ export class FlightRadarService extends BaseREServiceEnhanced {
   }
 
   public selectPlane = async (plane: PlaneDto): Promise<void> => {
-    this.selectedHex.value = plane.hex
-    this.routeInfo.value = 'Loading route...'
-    this.syncMarkers(this.planes.value)
+    this.selectedHex.set(plane.hex)
+    this.routeInfo.set('Loading route...')
+    this.syncMarkers(this.planes())
 
     try {
       const host = 'api.' + 'adsb.lol'
@@ -239,49 +238,47 @@ export class FlightRadarService extends BaseREServiceEnhanced {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       const item = Array.isArray(data) ? data[0] : null
-      this.routeInfo.value =
+      this.routeInfo.set(
         item?._airports?.map((a: { iata?: string; icao?: string }) => a.iata || a.icao).join(' → ') ||
-        'Route N/A'
+          'Route N/A'
+      )
     } catch {
-      this.routeInfo.value = 'Route N/A'
+      this.routeInfo.set('Route N/A')
     }
   }
 
   public togglePin = (hex: string, event?: Event): void => {
     event?.stopPropagation()
-    const next = new Set(this.pinnedHexes.value)
+    const next = new Set(this.pinnedHexes())
     if (next.has(hex)) {
       next.delete(hex)
     } else {
       next.add(hex)
     }
-    this.pinnedHexes.value = next
+    this.pinnedHexes.set(next)
     if (next.size === 0) {
-      this.showOnlyPinned.value = false
+      this.showOnlyPinned.set(false)
     }
-    this.syncMarkers(this.planes.value)
+    this.syncMarkers(this.planes())
   }
 
   public togglePause = (): void => {
-    this.isPaused.value = !this.isPaused.value
-    if (!this.isPaused.value) {
-      this.pollTick.value += 1
+    const next = !this.isPaused()
+    this.isPaused.set(next)
+    if (!next) {
+      this.pollTick.update((t) => t + 1)
     }
   }
 
   public toggleHud = (): void => {
-    this.isHudCollapsed.value = !this.isHudCollapsed.value
+    this.isHudCollapsed.update((v) => !v)
   }
 
   public toggleSidebar = (): void => {
-this.isSidebarCollapsed.value = !this.isSidebarCollapsed.value
-}
-public toggleOnlyPinned = (): void => {
-this.showOnlyPinned.value = !this.showOnlyPinned.value
-}
-public destroy(): void {
-this.abortController.abort()
-this.radarResource?.destroy()
-this.map?.remove()
-}
+    this.isSidebarCollapsed.update((v) => !v)
+  }
+
+  public toggleOnlyPinned = (): void => {
+    this.showOnlyPinned.update((v) => !v)
+  }
 }

@@ -1,5 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject } from '@angular/core'
-import { toAngularSignal } from '@pravosleva/reactive-engine/angular'
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core'
 import { FlightRadarService } from '../FlightRadarService'
 
 @Component({
@@ -7,15 +6,19 @@ import { FlightRadarService } from '../FlightRadarService'
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <aside class="sidebar" [class.collapsed]="isSidebarCollapsed()">
+    <aside class="sidebar" [class.collapsed]="radar.isSidebarCollapsed()">
       <div class="sidebar-header">
         <div style="display: flex; align-items: center; gap: 8px; white-space: nowrap">
           <strong style="font-size: 13px">
-            {{ isSidebarCollapsed() ? 'Flights (' + filteredPlanes().length + ')' : 'Tracked Flights' }}
+            {{
+              radar.isSidebarCollapsed()
+                ? 'Flights (' + radar.filteredPlanes().length + ')'
+                : 'Tracked Flights'
+            }}
           </strong>
-          @if (pinnedHexes().size > 0) {
+          @if (radar.pinnedHexes().size > 0) {
             <span style="font-size: 11px; color: #f85149; font-weight: 700">
-              ● {{ pinnedHexes().size }}
+              ● {{ radar.pinnedHexes().size }}
             </span>
           }
         </div>
@@ -23,49 +26,49 @@ import { FlightRadarService } from '../FlightRadarService'
         <button
           type="button"
           class="btn-ghost"
-          [title]="isSidebarCollapsed() ? 'Expand list' : 'Collapse list'"
+          [title]="radar.isSidebarCollapsed() ? 'Expand list' : 'Collapse list'"
           (click)="radar.toggleSidebar()"
         >
-          {{ isSidebarCollapsed() ? '▴' : '▾' }}
+          {{ radar.isSidebarCollapsed() ? '▴' : '▾' }}
         </button>
       </div>
 
-      @if (!isSidebarCollapsed()) {
+      @if (!radar.isSidebarCollapsed()) {
         <div style="display: flex; flex-direction: column; flex: 1; min-height: 0">
           <div class="search-row">
             <input
               type="text"
               class="search-box"
               placeholder="Search callsign..."
-              [value]="searchQuery()"
+              [value]="radar.searchQuery()"
               (input)="onSearchInput($event)"
             />
             <button
               type="button"
               class="filter-pill"
-              [class.active]="showOnlyPinned()"
+              [class.active]="radar.showOnlyPinned()"
               title="Show only pinned flights"
               (click)="radar.toggleOnlyPinned()"
             >
-              ● {{ pinnedHexes().size }}
+              ● {{ radar.pinnedHexes().size }}
             </button>
           </div>
 
-          @if (selectedPlane(); as plane) {
+          @if (radar.selectedPlane(); as plane) {
             <div class="details-card">
               <div>FLIGHT: <strong>{{ plane.callsign }}</strong></div>
-              <div>ROUTE: <span>{{ routeInfo() }}</span></div>
+              <div>ROUTE: <span>{{ radar.routeInfo() }}</span></div>
               <div>ALT: {{ plane.alt }} ft | GS: {{ plane.gs }} kt</div>
               <div>POS: {{ plane.lat.toFixed(3) }}, {{ plane.lng.toFixed(3) }}</div>
             </div>
           }
 
           <ul class="plane-list">
-            @for (p of filteredPlanes(); track p.hex) {
+            @for (p of radar.filteredPlanes(); track p.hex) {
               <li
                 [attr.data-hex]="p.hex"
                 class="plane-item"
-                [class.selected]="selectedHex() === p.hex"
+                [class.selected]="radar.selectedHex() === p.hex"
                 (click)="radar.selectPlane(p)"
               >
                 <label class="pin-label" (click)="$event.stopPropagation()">
@@ -73,7 +76,7 @@ import { FlightRadarService } from '../FlightRadarService'
                     type="checkbox"
                     class="pin-checkbox"
                     title="Track aircraft on map"
-                    [checked]="pinnedHexes().has(p.hex)"
+                    [checked]="radar.pinnedHexes().has(p.hex)"
                     (change)="radar.togglePin(p.hex, $event)"
                   />
                   <span>✈ <strong>{{ p.callsign }}</strong></span>
@@ -89,18 +92,9 @@ import { FlightRadarService } from '../FlightRadarService'
 })
 export class RadarSidebarComponent {
   protected readonly radar = inject(FlightRadarService)
-  private readonly destroyRef = inject(DestroyRef)
-
-  protected readonly isSidebarCollapsed = toAngularSignal(this.radar.isSidebarCollapsed, this.destroyRef)
-  protected readonly filteredPlanes = toAngularSignal(this.radar.filteredPlanes, this.destroyRef)
-  protected readonly pinnedHexes = toAngularSignal(this.radar.pinnedHexes, this.destroyRef)
-  protected readonly searchQuery = toAngularSignal(this.radar.searchQuery, this.destroyRef)
-  protected readonly showOnlyPinned = toAngularSignal(this.radar.showOnlyPinned, this.destroyRef)
-  protected readonly selectedPlane = toAngularSignal(this.radar.selectedPlane, this.destroyRef)
-  protected readonly routeInfo = toAngularSignal(this.radar.routeInfo, this.destroyRef)
-  protected readonly selectedHex = toAngularSignal(this.radar.selectedHex, this.destroyRef)
 
   protected onSearchInput(event: Event): void {
-    this.radar.searchQuery.value = (event.target as HTMLInputElement).value
+    this.radar.searchQuery.set((event.target as HTMLInputElement).value)
   }
 }
+
